@@ -10,7 +10,7 @@ github:
 
 claude:
   api_key: "sk-ant-your_key_here"
-  model: "claude-haiku-4-5-20251001"
+  model: "claude-haiku-4-5"
   max_concurrent: 5
   summary_cache_ttl_hours: 24
 
