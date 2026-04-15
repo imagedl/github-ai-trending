@@ -19,6 +19,9 @@ HEADERS = {
 
 def _parse_star_count(text: str) -> int:
     text = text.replace(",", "").strip()
+    m = re.search(r"([\d]+\.?[\d]*)\s*k", text, re.IGNORECASE)
+    if m:
+        return int(float(m.group(1)) * 1000)
     m = re.search(r"([\d]+)", text)
     return int(m.group(1)) if m else 0
 
@@ -70,7 +73,7 @@ def fetch_trending(since: str = "daily", github_token: str = "", top_n: int = 20
         stars_increment = 0
         for span in article.select("span"):
             text = span.get_text(strip=True)
-            if "stars today" in text or "stars this week" in text:
+            if "stars today" in text or "stars this week" in text or "stars this month" in text:
                 stars_increment = _parse_star_count(text)
                 break
 
