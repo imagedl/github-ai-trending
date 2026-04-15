@@ -81,3 +81,16 @@ def test_render_project_no_seen_count():
     # 无 seen_count 字段时不应报错，且不含上榜信息
     output = _render_project_list(projects, show_increment=True)
     assert "上榜" not in output
+
+
+def test_render_project_seen_count_1_not_shown():
+    from report.builder import _render_project_list
+    projects = [{
+        "full_name": "owner/repo",
+        "url": "https://github.com/owner/repo",
+        "stars_increment": 50,
+        "total_stars": 500,
+        "seen_count": 1,
+    }]
+    output = _render_project_list(projects, show_increment=True)
+    assert "上榜" not in output
