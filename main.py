@@ -160,10 +160,16 @@ def fetch_and_summarize(mode: str, cfg: dict) -> None:
     rf = rp.get("relevance_filter", {})
     if rf.get("enabled", True):
         top_n = rf.get("top_n", 10)
-        logger.info("对增量榜进行相关性过滤...")
-        increment = filter_relevant(increment, top_n=top_n)
-        logger.info("对总 Star 榜进行相关性过滤...")
-        total = filter_relevant(total, top_n=top_n)
+        # 构建 Claude client 用于 LLM 二次相关性判断
+        import anthropic as _anthropic
+        _client_kwargs = {"api_key": cl["api_key"]}
+        if cl.get("base_url"):
+            _client_kwargs["base_url"] = cl["base_url"]
+        relevance_client = _anthropic.Anthropic(**_client_kwargs)
+        logger.info("对增量榜进行相关性过滤（LLM二次判断已启用）...")
+        increment = filter_relevant(increment, top_n=top_n, client=relevance_client)
+        logger.info("对总 Star 榜进行相关性过滤（LLM二次判断已启用）...")
+        total = filter_relevant(total, top_n=top_n, client=relevance_client)
 
     # 加载 seen_projects，注入上榜次数/趋势标签，更新记录
     seen = load_seen()
@@ -257,7 +263,7 @@ def repair_failed_summaries(mode: str, cfg: dict) -> None:
         logger.info(f"[repair] 报告已更新: {out}")
 
 
-def push_report(mode: str, cfg: dict) -> None:
+def push_report(mode: str, cfg: dict, dry_run: bool = False) -> None:
     """阶段二：读取本地结果并推送飞书。早上 9:30 运行。"""
     out = _report_path(mode)
     if not out.exists():
@@ -272,15 +278,24 @@ def push_report(mode: str, cfg: dict) -> None:
         trending=data["trending"], increment=data["increment"],
         total=data["total"], mode=data["mode"], date_str=data["date_str"],
     )
+
+    if dry_run:
+        logger.info(f"[dry-run] 共 {len(cards)} 张卡片，不实际发送：")
+        for i, card in enumerate(cards, 1):
+            print(f"\n--- Card {i} ---")
+            print(json.dumps(card, ensure_ascii=False, indent=2))
+        logger.info("=== [push] dry-run 完成 ===")
+        return
+
     logger.info(f"发送 {len(cards)} 张卡片...")
     _send_cards(cards, cfg)
     logger.info("=== [push] 完成 ===")
 
 
-def run(mode: str, cfg: dict) -> None:
+def run(mode: str, cfg: dict, dry_run: bool = False) -> None:
     """兼容旧用法：抓取+推送一步完成。"""
     fetch_and_summarize(mode, cfg)
-    push_report(mode, cfg)
+    push_report(mode, cfg, dry_run=dry_run)
 
 
 def main():
@@ -291,18 +306,23 @@ def main():
         "--stage", choices=["fetch", "push", "all"], default="all",
         help="fetch=只抓取存储, push=只推送, all=一步完成(默认)"
     )
+    parser.add_argument(
+        "--dry-run", action="store_true", default=False,
+        help="dry-run 模式：只打印卡片 JSON，不实际推送飞书"
+    )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
     modes = ["daily", "weekly"] if args.mode == "both" else [args.mode]
 
+    dry_run = args.dry_run
     for m in modes:
         if args.stage == "fetch":
             fetch_and_summarize(m, cfg)
         elif args.stage == "push":
-            push_report(m, cfg)
+            push_report(m, cfg, dry_run=dry_run)
         else:
-            run(m, cfg)
+            run(m, cfg, dry_run=dry_run)
 
 
 if __name__ == "__main__":
