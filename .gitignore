@@ -1,0 +1,8 @@
+config.yaml
+storage/snapshots/*.json
+storage/summaries/*.json
+logs/*.log
+__pycache__/
+*.pyc
+.venv/
+.env

@@ -1,0 +1,5 @@
+requests==2.31.0
+beautifulsoup4==4.12.3
+anthropic>=0.25.0
+pyyaml==6.0.1
+pytest==7.4.0

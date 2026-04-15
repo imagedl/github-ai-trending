@@ -1,0 +1,26 @@
+github:
+  token: "ghp_your_token_here"
+  ai_topics:
+    - ai
+    - llm
+    - machine-learning
+    - deep-learning
+    - agent
+    - diffusion
+
+claude:
+  api_key: "sk-ant-your_key_here"
+  model: "claude-haiku-4-5-20251001"
+  max_concurrent: 5
+  summary_cache_ttl_hours: 24
+
+feishu:
+  webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/your_hook_id"
+
+report:
+  top_n: 20
+  readme_excerpt_chars: 2000
+
+schedule:
+  daily_cron: "0 9 * * *"
+  weekly_cron: "0 9 * * 1"
