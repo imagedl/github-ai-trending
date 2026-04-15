@@ -26,6 +26,7 @@ from summarizer.claude_summarizer import summarize_projects
 from summarizer.relevance_filter import filter_relevant
 from report.builder import build_feishu_cards
 from storage.tracker import load_seen, save_seen, enrich_with_seen
+import anthropic
 
 logging.basicConfig(
     level=logging.INFO,
@@ -161,11 +162,10 @@ def fetch_and_summarize(mode: str, cfg: dict) -> None:
     if rf.get("enabled", True):
         top_n = rf.get("top_n", 10)
         # 构建 Claude client 用于 LLM 二次相关性判断
-        import anthropic as _anthropic
-        _client_kwargs = {"api_key": cl["api_key"]}
+        client_kwargs = {"api_key": cl["api_key"]}
         if cl.get("base_url"):
-            _client_kwargs["base_url"] = cl["base_url"]
-        relevance_client = _anthropic.Anthropic(**_client_kwargs)
+            client_kwargs["base_url"] = cl["base_url"]
+        relevance_client = anthropic.Anthropic(**client_kwargs)
         logger.info("对增量榜进行相关性过滤（LLM二次判断已启用）...")
         increment = filter_relevant(increment, top_n=top_n, client=relevance_client)
         logger.info("对总 Star 榜进行相关性过滤（LLM二次判断已启用）...")
