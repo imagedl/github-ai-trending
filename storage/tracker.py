@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Dict, List
 
 
-SEEN_PATH = Path("storage/seen_projects.json")
+SEEN_PATH = Path(__file__).parent / "seen_projects.json"
 TRENDING_THRESHOLD = 3  # 连续 N 天上榜触发"持续上升"标签
 
 
@@ -44,20 +44,24 @@ def enrich_with_seen(projects: List[Dict], seen: Dict, date_str: str) -> List[Di
             }
             proj = dict(proj, seen_count=1, trending_label="")
         else:
-            new_count = entry["count"] + 1
-            # 连续天数：若 last_seen 是昨天，则 consecutive+1，否则重置为 1
-            consecutive = entry.get("consecutive_days", 1)
-            if entry["last_seen"] != date_str:
+            # 同一天多次调用：直接用已有数据，不递增
+            if entry["last_seen"] == date_str:
+                proj = dict(proj,
+                            seen_count=entry["count"],
+                            trending_label="🚀 持续上升" if entry.get("consecutive_days", 0) >= TRENDING_THRESHOLD else "")
+            else:
+                new_count = entry["count"] + 1
+                consecutive = entry.get("consecutive_days", 0)
                 consecutive = consecutive + 1 if _is_yesterday(entry["last_seen"], date_str) else 1
 
-            seen[name] = {
-                "count": new_count,
-                "first_seen": entry["first_seen"],
-                "last_seen": date_str,
-                "consecutive_days": consecutive,
-            }
-            label = "🚀 持续上升" if consecutive >= TRENDING_THRESHOLD else ""
-            proj = dict(proj, seen_count=new_count, trending_label=label)
+                seen[name] = {
+                    "count": new_count,
+                    "first_seen": entry["first_seen"],
+                    "last_seen": date_str,
+                    "consecutive_days": consecutive,
+                }
+                label = "🚀 持续上升" if consecutive >= TRENDING_THRESHOLD else ""
+                proj = dict(proj, seen_count=new_count, trending_label=label)
 
         result.append(proj)
     return result
