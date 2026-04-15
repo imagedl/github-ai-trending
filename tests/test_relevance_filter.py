@@ -85,6 +85,5 @@ def test_filter_relevant_with_client_llm_judges_grey(tmp_path):
     mock_response.content = [MagicMock(text="是", spec=["text"])]
     mock_client.messages.create.return_value = mock_response
 
-    with patch("summarizer.relevance_filter.RELEVANCE_DIR", str(tmp_path)):
-        result = filter_relevant([proj], top_n=10, client=mock_client)
+    result = filter_relevant([proj], top_n=10, client=mock_client, relevance_dir=str(tmp_path))
     assert len(result) == 1

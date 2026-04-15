@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+_LLM_MODEL = "claude-haiku-4-5-20251001"
 
 RELEVANCE_DIR = "storage/relevance"
 RELEVANCE_TTL_HOURS = 7 * 24  # 7 天
@@ -116,7 +117,7 @@ def _llm_judge_relevance(
     )
     try:
         resp = client.messages.create(
-            model="claude-haiku-4-5-20251001",
+            model=_LLM_MODEL,
             max_tokens=10,
             messages=[{"role": "user", "content": prompt}],
         )
