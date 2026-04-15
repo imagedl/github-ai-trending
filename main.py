@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 # 将飞书机器人目录加入 sys.path 以复用 config.py 和 lark-oapi
-FEISHU_BOT_DIR = Path(__file__).parent.parent / "tools/claude/feishu-bot"
+FEISHU_BOT_DIR = Path(__file__).parent.parent / "claude/feishu-bot"
 if FEISHU_BOT_DIR.exists():
     sys.path.insert(0, str(FEISHU_BOT_DIR))
 
