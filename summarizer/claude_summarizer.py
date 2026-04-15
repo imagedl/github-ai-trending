@@ -3,10 +3,11 @@ import hashlib
 import json
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
+
+FAILED_SUMMARY = "摘要生成失败"
 
 import anthropic
 import requests
@@ -22,7 +23,9 @@ SUMMARY_PROMPT = """你是一个技术分析师。根据以下 GitHub 项目信�
 项目描述：{description}
 README 摘录：{readme_excerpt}
 
-请直接输出摘要内容，不要加任何前缀或标号。"""
+要求：
+- 直接输出摘要内容，不要加任何前缀或标号
+- 用 **粗体** 标注最关键的功能词或优势词（每段最多 1-2 处），如 **节省 75% token**、**本地部署**、**代码知识图谱**"""
 
 
 def _get_readme(full_name: str, github_token: str, max_chars: int = 2000) -> str:
@@ -53,6 +56,10 @@ def _load_cached_summary(full_name: str, summaries_dir: str, ttl_hours: int) -> 
         return None
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
+    # 旧的失败缓存：删除并返回 None，强制重新生成
+    if data.get("summary") == FAILED_SUMMARY:
+        path.unlink(missing_ok=True)
+        return None
     cached_at = datetime.fromisoformat(data["cached_at"])
     if datetime.now() - cached_at > timedelta(hours=ttl_hours):
         return None
@@ -60,6 +67,9 @@ def _load_cached_summary(full_name: str, summaries_dir: str, ttl_hours: int) -> 
 
 
 def _save_cached_summary(full_name: str, summary: str, summaries_dir: str) -> None:
+    # 不缓存失败结果，保留下次重试机会
+    if summary == FAILED_SUMMARY:
+        return
     Path(summaries_dir).mkdir(parents=True, exist_ok=True)
     path = _cache_path(full_name, summaries_dir)
     with open(path, "w", encoding="utf-8") as f:
@@ -75,6 +85,7 @@ def _generate_summary(
     model: str,
     github_token: str,
     readme_excerpt_chars: int,
+    max_retries: int = 3,
 ) -> str:
     readme = _get_readme(project["full_name"], github_token, readme_excerpt_chars)
     prompt = SUMMARY_PROMPT.format(
@@ -82,16 +93,52 @@ def _generate_summary(
         description=project.get("description", ""),
         readme_excerpt=readme or "（无 README）",
     )
-    try:
-        message = client.messages.create(
-            model=model,
-            max_tokens=300,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return message.content[0].text.strip()
-    except Exception as e:
-        logger.error(f"Claude API error for {project['full_name']}: {e}")
-        return "摘要生成失败"
+    for attempt in range(max_retries):
+        try:
+            message = client.messages.create(
+                model=model,
+                max_tokens=600,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            # 优先取 TextBlock；若只有 ThinkingBlock，取其 thinking 字段的首句
+            text_result = None
+            thinking_result = None
+            for block in message.content:
+                if hasattr(block, "text") and block.text.strip():
+                    text_result = block.text.strip()
+                    break
+                if hasattr(block, "thinking") and block.thinking.strip() and not thinking_result:
+                    thinking_result = block.thinking.strip()
+            if text_result:
+                return text_result
+            # ThinkingBlock-only：用极简 prompt 重试一次
+            logger.warning(f"ThinkingBlock-only for {project['full_name']}, retrying with simple prompt")
+            try:
+                desc = project.get("description", "")
+                simple_prompt = f"用中文一句话介绍这个GitHub项目（不超过80字）：{project['full_name']}，描述：{desc}"
+                msg2 = client.messages.create(
+                    model=model, max_tokens=200,
+                    messages=[{"role": "user", "content": simple_prompt}],
+                )
+                for b in msg2.content:
+                    if hasattr(b, "text") and b.text.strip():
+                        return b.text.strip()
+            except Exception as e2:
+                logger.warning(f"Simple prompt retry also failed for {project['full_name']}: {e2}")
+            # 最终兜底：用 description
+            desc = project.get("description", "").strip()
+            return desc if desc else FAILED_SUMMARY
+        except Exception as e:
+            wait = 10 * (2 ** attempt)  # 10s, 20s, 40s
+            logger.warning(
+                f"Claude API error for {project['full_name']} "
+                f"(attempt {attempt+1}/{max_retries}): {e}. "
+                f"Retrying in {wait}s..."
+            )
+            if attempt < max_retries - 1:
+                time.sleep(wait)
+    logger.error(f"All {max_retries} attempts failed for {project['full_name']}")
+    return FAILED_SUMMARY
 
 
 def summarize_projects(
@@ -103,9 +150,13 @@ def summarize_projects(
     cache_ttl_hours: int,
     summaries_dir: str,
     readme_excerpt_chars: int,
+    base_url: Optional[str] = None,
 ) -> List[Dict]:
     """为每个项目生成中文摘要（有缓存则复用），返回带 'summary' 字段的项目列表。"""
-    client = anthropic.Anthropic(api_key=api_key)
+    client_kwargs = {"api_key": api_key}
+    if base_url:
+        client_kwargs["base_url"] = base_url
+    client = anthropic.Anthropic(**client_kwargs)
     results = [dict(p) for p in projects]  # 深复制，避免修改原始数据
 
     to_generate = []
@@ -119,16 +170,12 @@ def summarize_projects(
     if not to_generate:
         return results
 
-    def worker(args):
-        idx, proj = args
+    for i, (idx, proj) in enumerate(to_generate):
+        logger.info(f"生成摘要 [{i+1}/{len(to_generate)}]: {proj['full_name']}")
         summary = _generate_summary(proj, client, model, github_token, readme_excerpt_chars)
         _save_cached_summary(proj["full_name"], summary, summaries_dir)
-        return idx, summary
-
-    with ThreadPoolExecutor(max_workers=max_concurrent) as executor:
-        futures = {executor.submit(worker, item): item for item in to_generate}
-        for future in as_completed(futures):
-            idx, summary = future.result()
-            results[idx]["summary"] = summary
+        results[idx]["summary"] = summary
+        if i < len(to_generate) - 1:
+            time.sleep(2)  # 每次请求后等待，避免 429
 
     return results
