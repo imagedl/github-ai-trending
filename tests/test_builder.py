@@ -34,15 +34,50 @@ def test_build_cards_valid_json():
         json.dumps(card)  # 不抛异常即通过
 
 def test_build_cards_contains_project_info():
+    # 日报模式包含 trending 和增量榜
     cards = build_feishu_cards(trending=TRENDING, increment=INCREMENT, total=TOTAL,
                                mode="daily", date_str="2026/04/15")
     full_text = json.dumps(cards, ensure_ascii=False)
     assert "openai/openai-python" in full_text
     assert "huggingface/transformers" in full_text
-    assert "pytorch/pytorch" in full_text
+    # 周报模式包含总 star 榜
+    cards_weekly = build_feishu_cards(trending=TRENDING, increment=INCREMENT, total=TOTAL,
+                                      mode="weekly", date_str="2026/04/15")
+    full_text_weekly = json.dumps(cards_weekly, ensure_ascii=False)
+    assert "pytorch/pytorch" in full_text_weekly
 
 def test_build_cards_weekly_mode():
     cards = build_feishu_cards(trending=TRENDING, increment=INCREMENT, total=TOTAL,
                                mode="weekly", date_str="2026/04/15")
     full_text = json.dumps(cards, ensure_ascii=False)
     assert "周报" in full_text
+
+
+def test_render_project_with_seen_count():
+    from report.builder import _render_project_list
+    projects = [{
+        "full_name": "owner/repo",
+        "description": "desc",
+        "url": "https://github.com/owner/repo",
+        "stars_increment": 100,
+        "total_stars": 1000,
+        "language": "Python",
+        "summary": "测试摘要",
+        "seen_count": 3,
+        "trending_label": "🚀 持续上升",
+    }]
+    output = _render_project_list(projects, show_increment=True)
+    assert "上榜 3 次" in output
+    assert "🚀 持续上升" in output
+
+def test_render_project_no_seen_count():
+    from report.builder import _render_project_list
+    projects = [{
+        "full_name": "owner/repo",
+        "url": "https://github.com/owner/repo",
+        "stars_increment": 50,
+        "total_stars": 500,
+    }]
+    # 无 seen_count 字段时不应报错，且不含上榜信息
+    output = _render_project_list(projects, show_increment=True)
+    assert "上榜" not in output

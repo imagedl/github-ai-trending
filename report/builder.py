@@ -16,7 +16,18 @@ def _render_project_list(projects: List[Dict], show_increment: bool) -> str:
         else:
             stars_str = f"⭐ {_format_stars(proj.get('total_stars', 0))}"
         lang = f"  🐍 {proj['language']}" if proj.get("language") else ""
-        lines.append(f"**{i}. {proj['full_name']}**  {stars_str}{lang}")
+
+        # 上榜次数和趋势标签
+        seen_count = proj.get("seen_count")
+        trending_label = proj.get("trending_label", "")
+        meta_parts = []
+        if seen_count and seen_count > 1:
+            meta_parts.append(f"上榜 {seen_count} 次")
+        if trending_label:
+            meta_parts.append(trending_label)
+        meta_str = f"  {'  '.join(meta_parts)}" if meta_parts else ""
+
+        lines.append(f"**{i}. {proj['full_name']}**  {stars_str}{lang}{meta_str}")
         lines.append(f"🔗 {proj['url']}")
         if proj.get("summary"):
             lines.append(f"📝 {proj['summary']}")
@@ -24,20 +35,40 @@ def _render_project_list(projects: List[Dict], show_increment: bool) -> str:
     return "\n".join(lines)
 
 
-def _make_card(header_text: str, body_text: str) -> Dict:
+def _section_element(icon: str, title: str, body_text: str) -> list:
+    """生成一个带醒目标题行的 section：标题用独立 div element，正文单独 element。"""
+    return [
+        {
+            "tag": "div",
+            "text": {
+                "tag": "lark_md",
+                "content": f"**{icon} {title}**",
+            },
+        },
+        {"tag": "hr"},
+        {
+            "tag": "div",
+            "text": {"tag": "lark_md", "content": body_text},
+        },
+    ]
+
+
+def _make_card_multi(header_text: str, elements: list) -> Dict:
     return {
         "config": {"wide_screen_mode": True},
         "header": {
             "title": {"tag": "plain_text", "content": header_text},
             "template": "blue",
         },
-        "elements": [
-            {
-                "tag": "div",
-                "text": {"tag": "lark_md", "content": body_text},
-            }
-        ],
+        "elements": elements,
     }
+
+
+def _make_card(header_text: str, body_text: str) -> Dict:
+    """兼容旧接口：单 body 文本卡片。"""
+    return _make_card_multi(header_text, [
+        {"tag": "div", "text": {"tag": "lark_md", "content": body_text}},
+    ])
 
 
 def build_feishu_cards(
@@ -48,33 +79,40 @@ def build_feishu_cards(
     date_str: str,
 ) -> List[Dict]:
     """
-    构建飞书卡片列表。
-    超过 28KB 时自动拆分为 3 条（Trending / 增量 / 总榜各一条）。
+    构建飞书卡片列表，包含 Trending 榜、Star 增量榜、总 Star 榜三个部分。
+    超过 28KB 时自动拆分为 2 条。
     mode: "daily" | "weekly"
-    返回飞书 interactive card 内容列表（直接作为 content 传入 lark-oapi）。
     """
     label = "日报" if mode == "daily" else "周报"
     period = "今日" if mode == "daily" else "本周"
-    inc_period = "近 24h" if mode == "daily" else "近 7d"
 
     trending_body = _render_project_list(trending, show_increment=True)
     increment_body = _render_project_list(increment, show_increment=True)
     total_body = _render_project_list(total, show_increment=False)
 
     header = f"📊 GitHub AI 热榜 · {date_str} {label}"
-    combined_body = (
-        f"🔥 **Trending 榜（{period}）**\n\n{trending_body}\n\n"
-        f"━━━\n\n📈 **Star 增量榜（{inc_period}）**\n\n{increment_body}\n\n"
-        f"━━━\n\n🏆 **总 Star 榜**\n\n{total_body}"
-    )
 
-    combined_card = _make_card(header, combined_body)
+    # 日报：只有 Trending + 增量榜；周报：额外附带总 Star 榜
+    elements = (
+        _section_element("🔥", f"Trending 榜（{period}）", trending_body)
+        + [{"tag": "hr"}]
+        + _section_element("📈", f"Star 增量榜（{period}）", increment_body)
+    )
+    if mode == "weekly":
+        elements += [{"tag": "hr"}] + _section_element("🏆", "总 Star 榜（Top 10）", total_body)
+
+    combined_card = _make_card_multi(header, elements)
     if len(json.dumps(combined_card, ensure_ascii=False).encode("utf-8")) <= 28 * 1024:
         return [combined_card]
 
-    # 超限时拆为 3 条
+    # 超限时拆为 2 条（周报才会触发）
+    elements1 = (
+        _section_element("🔥", f"Trending 榜（{period}）", trending_body)
+        + [{"tag": "hr"}]
+        + _section_element("📈", f"Star 增量榜（{period}）", increment_body)
+    )
+    elements2 = _section_element("🏆", "总 Star 榜（Top 10）", total_body)
     return [
-        _make_card(f"📊 {date_str} {label} — 🔥 Trending 榜", trending_body),
-        _make_card(f"📊 {date_str} {label} — 📈 Star 增量榜", increment_body),
-        _make_card(f"📊 {date_str} {label} — 🏆 总 Star 榜", total_body),
+        _make_card_multi(f"📊 {date_str} {label} — 🔥 Trending · 📈 增量榜", elements1),
+        _make_card_multi(f"📊 {date_str} {label} — 🏆 总 Star 榜（Top 10）", elements2),
     ]
