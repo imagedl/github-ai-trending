@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 # 将飞书机器人目录加入 sys.path 以复用 config.py 和 lark-oapi
-FEISHU_BOT_DIR = Path(__file__).parent.parent / "claude/feishu-bot"
+FEISHU_BOT_DIR = Path(__file__).parent.parent / "feishu-bot"
 if FEISHU_BOT_DIR.exists():
     sys.path.insert(0, str(FEISHU_BOT_DIR))
 
@@ -22,10 +22,13 @@ from config_loader import load_config
 from fetchers.trending import fetch_trending
 from fetchers.star_total import fetch_star_total
 from fetchers.star_increment import fetch_star_increment
+from fetchers.ai_knowledge import fetch_all_knowledge
 from summarizer.claude_summarizer import summarize_projects
 from summarizer.relevance_filter import filter_relevant
-from report.builder import build_feishu_cards
+from summarizer.knowledge_scorer import score_and_filter
+from report.builder import build_feishu_cards, build_knowledge_card
 from storage.tracker import load_seen, save_seen, enrich_with_seen
+from storage.knowledge_tracker import load_sent, save_sent, filter_unsent, mark_sent
 import anthropic
 
 logging.basicConfig(
@@ -179,13 +182,29 @@ def fetch_and_summarize(mode: str, cfg: dict) -> None:
     save_seen(seen)
     logger.info(f"seen_projects 已更新，共追踪 {len(seen)} 个项目")
 
-    # 存储中间结果
+    # 记录昨天报告中出现过的项目名称，供 push 时去重
     out = _report_path(mode)
+    prev_names: list = []
+    if out.exists():
+        try:
+            with open(out, "r", encoding="utf-8") as f:
+                prev = json.load(f)
+            if prev.get("date_str") != date_str:  # 确实是昨天/之前的报告
+                prev_names = list({
+                    p["full_name"]
+                    for section in ("trending", "increment", "total")
+                    for p in prev.get(section, [])
+                })
+        except Exception:
+            pass
+
+    # 存储中间结果
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(
             {"mode": mode, "date_str": date_str,
              "trending": trending, "increment": increment, "total": total,
+             "prev_names": prev_names,
              "fetched_at": datetime.now().isoformat()},
             f, ensure_ascii=False,
         )
@@ -277,6 +296,7 @@ def push_report(mode: str, cfg: dict, dry_run: bool = False) -> None:
     cards = build_feishu_cards(
         trending=data["trending"], increment=data["increment"],
         total=data["total"], mode=data["mode"], date_str=data["date_str"],
+        prev_names=data.get("prev_names", []),
     )
 
     if dry_run:
@@ -298,6 +318,91 @@ def run(mode: str, cfg: dict, dry_run: bool = False) -> None:
     push_report(mode, cfg, dry_run=dry_run)
 
 
+_KNOWLEDGE_REPORT_PATH = Path("storage/reports/knowledge_latest.json")
+
+
+def fetch_knowledge(cfg: dict) -> None:
+    """知识抓取+评分阶段：从各源抓取，LLM 打分，存储候选结果。"""
+    cl = cfg["claude"]
+    date_str = datetime.now().strftime("%Y/%m/%d")
+
+    logger.info("=== [knowledge fetch] 开始抓取 AI 知识 ===")
+    kn = cfg.get("knowledge", {})
+    raw_items = fetch_all_knowledge(
+        days=1,
+        include_reddit=True,
+        reddit_proxy=kn.get("reddit_proxy", "") or None,
+    )
+    if not raw_items:
+        logger.warning("[knowledge fetch] 未抓取到任何内容")
+        return
+
+    # 去掉已推送过的
+    sent = load_sent()
+    candidates = filter_unsent(raw_items, sent)
+    logger.info(f"过滤已推送后剩余 {len(candidates)} 条候选")
+
+    if not candidates:
+        logger.info("[knowledge fetch] 无新内容，跳过评分")
+        _KNOWLEDGE_REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(_KNOWLEDGE_REPORT_PATH, "w", encoding="utf-8") as f:
+            json.dump({"date_str": date_str, "items": [], "fetched_at": datetime.now().isoformat()}, f, ensure_ascii=False)
+        return
+
+    # 评分用独立的轻量模型（不走 thinking），默认 deepseek-v3.1
+    score_model = kn.get("model", cl["model"])
+    client_kwargs = {"api_key": cl["api_key"]}
+    if cl.get("base_url"):
+        client_kwargs["base_url"] = cl["base_url"]
+    score_client = anthropic.Anthropic(**client_kwargs)
+
+    scored = score_and_filter(
+        candidates,
+        client=score_client,
+        model=score_model,
+        threshold=kn.get("score_threshold", 7.0),
+        top_n=kn.get("top_n", 3),
+    )
+
+    _KNOWLEDGE_REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(_KNOWLEDGE_REPORT_PATH, "w", encoding="utf-8") as f:
+        json.dump({"date_str": date_str, "items": scored, "fetched_at": datetime.now().isoformat()}, f, ensure_ascii=False)
+    logger.info(f"=== [knowledge fetch] 完成，{len(scored)} 条高质量知识已存储 ===")
+
+
+def push_knowledge(cfg: dict, dry_run: bool = False) -> None:
+    """知识推送阶段：读取评分结果，取 top N，构建卡片发送。"""
+    if not _KNOWLEDGE_REPORT_PATH.exists():
+        logger.error("找不到 knowledge_latest.json，请先运行 fetch 阶段")
+        return
+
+    with open(_KNOWLEDGE_REPORT_PATH, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    push_n = cfg.get("knowledge", {}).get("push_n", 2)
+    items = data.get("items", [])[:push_n]
+    date_str = data.get("date_str", datetime.now().strftime("%Y/%m/%d"))
+
+    if not items:
+        logger.info("[knowledge push] 无高质量知识可推送，跳过")
+        return
+
+    card = build_knowledge_card(items, date_str)
+
+    if dry_run:
+        logger.info(f"[dry-run] knowledge card ({len(items)} items):")
+        print(json.dumps(card, ensure_ascii=False, indent=2))
+        return
+
+    _send_cards([card], cfg)
+
+    # 标记为已推送
+    sent = load_sent()
+    mark_sent(items, sent)
+    save_sent(sent)
+    logger.info(f"=== [knowledge push] 完成，{len(items)} 条知识已推送并标记 ===")
+
+
 def main():
     parser = argparse.ArgumentParser(description="GitHub AI 热榜推送工具")
     parser.add_argument("--mode", choices=["daily", "weekly", "both"], default="both")
@@ -310,12 +415,23 @@ def main():
         "--dry-run", action="store_true", default=False,
         help="dry-run 模式：只打印卡片 JSON，不实际推送飞书"
     )
+    parser.add_argument(
+        "--knowledge", action="store_true", default=False,
+        help="知识推送模式：抓取+评分+推送 AI 每日小知识（独立于 GitHub 热榜）"
+    )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
-    modes = ["daily", "weekly"] if args.mode == "both" else [args.mode]
-
     dry_run = args.dry_run
+
+    if args.knowledge:
+        if args.stage in ("fetch", "all"):
+            fetch_knowledge(cfg)
+        if args.stage in ("push", "all"):
+            push_knowledge(cfg, dry_run=dry_run)
+        return
+
+    modes = ["daily", "weekly"] if args.mode == "both" else [args.mode]
     for m in modes:
         if args.stage == "fetch":
             fetch_and_summarize(m, cfg)
